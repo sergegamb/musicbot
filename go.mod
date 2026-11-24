@@ -3,6 +3,7 @@ module github.com/s2gamb/music
 go 1.25.5
 
 require (
+	github.com/dhowden/tag v0.0.0-20240417053706-3d75831295e8
 	github.com/go-telegram/bot v1.22.0
 	github.com/hajimehoshi/go-mp3 v0.3.4
 	github.com/jackc/pgx/v5 v5.10.0

@@ -64,7 +64,8 @@ var UploadCmd = &cobra.Command{
 		fmt.Printf("Scanning directory: %s\n", dirPath)
 
 		for _, entry := range entries {
-			if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".mp3") {
+			ext := strings.ToLower(filepath.Ext(entry.Name()))
+			if entry.IsDir() || (ext != ".mp3" && ext != ".flac") {
 				continue
 			}
 

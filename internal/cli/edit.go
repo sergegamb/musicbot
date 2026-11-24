@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -46,7 +47,8 @@ var EditCmd = &cobra.Command{
 				return fmt.Errorf("failed to scan directory: %w", err)
 			}
 			for _, entry := range entries {
-				if !entry.IsDir() && strings.HasSuffix(strings.ToLower(entry.Name()), ".mp3") {
+				ext := strings.ToLower(filepath.Ext(entry.Name()))
+				if !entry.IsDir() && (ext == ".mp3" || ext == ".flac") {
 					info, err := media.GetTrackInfo(entry.Name(), entry.Name())
 					if err == nil && info.Album != "" {
 						albumName = info.Album
