@@ -4,18 +4,95 @@ import (
 	"context"
 	"log"
 	"strconv"
+	"strings"
+	"sync"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 	"github.com/s2gamb/music/internal/db"
+	appmodels "github.com/s2gamb/music/internal/models"
 )
 
-type AlbumHandler struct {
-	repo *db.Repository
+const photoCoverPrefix = "photo:"
+
+// DraftSaver persists a drafted album and its tracks atomically.
+type DraftSaver interface {
+	CreateAlbumWithTracks(ctx context.Context, album *appmodels.Album, tracks []*appmodels.Track) (albumID int, insertedTracks int, err error)
 }
 
-func NewAlbumHandler(repo *db.Repository) *AlbumHandler {
-	return &AlbumHandler{repo: repo}
+type AlbumHandler struct {
+	repo        *db.Repository
+	draftSaver  DraftSaver
+	adminUserID int64
+	draftMu     sync.Mutex
+	drafts      map[int64]*AlbumDraft
+}
+
+func NewAlbumHandler(repo *db.Repository, adminUserID int64) *AlbumHandler {
+	var saver DraftSaver
+	if repo != nil {
+		if s, ok := any(repo).(DraftSaver); ok {
+			saver = s
+		}
+	}
+	return NewAlbumHandlerWithDraftSaver(repo, saver, adminUserID)
+}
+
+func NewAlbumHandlerWithDraftSaver(repo *db.Repository, saver DraftSaver, adminUserID int64) *AlbumHandler {
+	return &AlbumHandler{
+		repo:        repo,
+		draftSaver:  saver,
+		adminUserID: adminUserID,
+		drafts:      make(map[int64]*AlbumDraft),
+	}
+}
+
+func parseCoverFileID(coverFileID string) (fileID string, isPhoto bool) {
+	if strings.HasPrefix(coverFileID, photoCoverPrefix) {
+		return strings.TrimPrefix(coverFileID, photoCoverPrefix), true
+	}
+	return coverFileID, false
+}
+
+func hasMediaCover(msg *models.Message) bool {
+	return msg != nil && (msg.Document != nil || len(msg.Photo) > 0)
+}
+
+func sendAlbumCard(ctx context.Context, b *bot.Bot, chatID int64, album *appmodels.Album, backText string) {
+	caption := album.Name + " - " + album.Artist + "\nYear: " + strconv.Itoa(int(album.Year))
+	replyMarkup := &models.InlineKeyboardMarkup{
+		InlineKeyboard: [][]models.InlineKeyboardButton{
+			{{Text: "▶️ Play All", CallbackData: "all_" + strconv.Itoa(album.ID)}},
+			{{Text: "📜 Playlist", CallbackData: "list_" + strconv.Itoa(album.ID)}},
+			{{Text: "🔗 Share", CallbackData: "share_" + strconv.Itoa(album.ID)}},
+			{{Text: backText, CallbackData: "menu"}},
+		},
+	}
+
+	if album.CoverFileID != "" {
+		fileID, isPhoto := parseCoverFileID(album.CoverFileID)
+		if isPhoto {
+			b.SendPhoto(ctx, &bot.SendPhotoParams{
+				ChatID:      chatID,
+				Photo:       &models.InputFileString{Data: fileID},
+				Caption:     caption,
+				ReplyMarkup: replyMarkup,
+			})
+		} else {
+			b.SendDocument(ctx, &bot.SendDocumentParams{
+				ChatID:      chatID,
+				Document:    &models.InputFileString{Data: fileID},
+				Caption:     caption,
+				ReplyMarkup: replyMarkup,
+			})
+		}
+	} else {
+		b.SendMessage(ctx, &bot.SendMessageParams{
+			ChatID:      chatID,
+			Text:        caption,
+			ReplyMarkup: replyMarkup,
+		})
+	}
 }
 
 func (h *AlbumHandler) HandleCallbackSelect(ctx context.Context, b *bot.Bot, update *models.Update) {
@@ -43,31 +120,8 @@ func (h *AlbumHandler) HandleCallbackSelect(ctx context.Context, b *bot.Bot, upd
 		MessageID: update.CallbackQuery.Message.Message.ID,
 	})
 
-	// Send the album photo or text message
-	caption := album.Name + " - " + album.Artist + "\nYear: " + strconv.Itoa(int(album.Year))
-	replyMarkup := &models.InlineKeyboardMarkup{
-		InlineKeyboard: [][]models.InlineKeyboardButton{
-			{{Text: "▶️ Play All", CallbackData: "all_" + strconv.Itoa(album.ID)}},
-			{{Text: "📜 Playlist", CallbackData: "list_" + strconv.Itoa(album.ID)}},
-			{{Text: "🔗 Share", CallbackData: "share_" + strconv.Itoa(album.ID)}},
-			{{Text: "⬅️ Back to Albums", CallbackData: "menu"}},
-		},
-	}
-
-	if album.CoverFileID != "" {
-		b.SendDocument(ctx, &bot.SendDocumentParams{
-			ChatID:      update.CallbackQuery.Message.Message.Chat.ID,
-			Document:    &models.InputFileString{Data: album.CoverFileID},
-			Caption:     caption,
-			ReplyMarkup: replyMarkup,
-		})
-	} else {
-		b.SendMessage(ctx, &bot.SendMessageParams{
-			ChatID:      update.CallbackQuery.Message.Message.Chat.ID,
-			Text:        caption,
-			ReplyMarkup: replyMarkup,
-		})
-	}
+	// Send the album photo, document, or text message
+	sendAlbumCard(ctx, b, update.CallbackQuery.Message.Message.Chat.ID, album, "⬅️ Back to Albums")
 }
 
 func (h *AlbumHandler) HandleCallbackBackToMenu(ctx context.Context, b *bot.Bot, update *models.Update) {
@@ -154,7 +208,7 @@ func (h *AlbumHandler) HandleCallbackPlaylist(ctx context.Context, b *bot.Bot, u
 	})
 
 	// Edit caption or text to indicate it's a playlist
-	if update.CallbackQuery.Message.Message.Document != nil {
+	if hasMediaCover(update.CallbackQuery.Message.Message) {
 		b.EditMessageCaption(ctx, &bot.EditMessageCaptionParams{
 			ChatID:    update.CallbackQuery.Message.Message.Chat.ID,
 			MessageID: update.CallbackQuery.Message.Message.ID,
@@ -187,7 +241,7 @@ func (h *AlbumHandler) HandleCallbackBack(ctx context.Context, b *bot.Bot, updat
 	}
 
 	caption := album.Name + " - " + album.Artist + "\nYear: " + strconv.Itoa(int(album.Year))
-	if update.CallbackQuery.Message.Message.Document != nil {
+	if hasMediaCover(update.CallbackQuery.Message.Message) {
 		b.EditMessageCaption(ctx, &bot.EditMessageCaptionParams{
 			ChatID:    update.CallbackQuery.Message.Message.Chat.ID,
 			MessageID: update.CallbackQuery.Message.Message.ID,
@@ -268,33 +322,13 @@ func (h *AlbumHandler) HandleCallbackShare(ctx context.Context, b *bot.Bot, upda
 }
 
 func (h *AlbumHandler) ShowAlbumDirectly(ctx context.Context, b *bot.Bot, chatID int64, albumID int) {
+	if h.repo == nil {
+		return
+	}
 	album, err := h.repo.GetAlbumByID(ctx, albumID)
 	if err != nil || album == nil {
 		return
 	}
 
-	caption := album.Name + " - " + album.Artist + "\nYear: " + strconv.Itoa(int(album.Year))
-	replyMarkup := &models.InlineKeyboardMarkup{
-		InlineKeyboard: [][]models.InlineKeyboardButton{
-			{{Text: "▶️ Play All", CallbackData: "all_" + strconv.Itoa(album.ID)}},
-			{{Text: "📜 Playlist", CallbackData: "list_" + strconv.Itoa(album.ID)}},
-			{{Text: "🔗 Share", CallbackData: "share_" + strconv.Itoa(album.ID)}},
-			{{Text: "⬅️ Back", CallbackData: "menu"}},
-		},
-	}
-
-	if album.CoverFileID != "" {
-		b.SendDocument(ctx, &bot.SendDocumentParams{
-			ChatID:      chatID,
-			Document:    &models.InputFileString{Data: album.CoverFileID},
-			Caption:     caption,
-			ReplyMarkup: replyMarkup,
-		})
-	} else {
-		b.SendMessage(ctx, &bot.SendMessageParams{
-			ChatID:      chatID,
-			Text:        caption,
-			ReplyMarkup: replyMarkup,
-		})
-	}
+	sendAlbumCard(ctx, b, chatID, album, "⬅️ Back")
 }
