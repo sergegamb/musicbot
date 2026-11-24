@@ -61,7 +61,6 @@ func main() {
 	b.RegisterHandler(bot.HandlerTypeMessageText, "newalbum", bot.MatchTypeCommand, handler.NewAlbum)
 	b.RegisterHandler(bot.HandlerTypeMessageText, "done", bot.MatchTypeCommand, handler.Done)
 	b.RegisterHandler(bot.HandlerTypeMessageText, "cancel", bot.MatchTypeCommand, handler.Cancel)
-	b.RegisterHandler(bot.HandlerTypeMessageText, "", bot.MatchTypePrefix, handler.Handle)
 	b.RegisterHandler(bot.HandlerTypeCallbackQueryData, "select_", bot.MatchTypePrefix, handler.HandleSelectCallback)
 	b.RegisterHandler(bot.HandlerTypeCallbackQueryData, "all_", bot.MatchTypePrefix, handler.HandleAllCallback)
 	b.RegisterHandler(bot.HandlerTypeCallbackQueryData, "list_", bot.MatchTypePrefix, handler.HandlePlaylistCallback)
